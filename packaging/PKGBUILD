@@ -37,7 +37,8 @@ build() {
 
 check() {
   cd "$startdir/.."
-  go test ./...
+  # makepkg creates a non-readable packaging/pkg directory inside this checkout.
+  go test . ./internal/...
 }
 
 package() {
