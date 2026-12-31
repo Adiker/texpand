@@ -11,26 +11,54 @@
 package appfilter
 
 import (
+	"context"
 	"path"
 	"strings"
 	"sync/atomic"
 )
 
-// Tracker records the most recently activated application class. Safe for
-// concurrent use: the DBus goroutine writes, the event loop reads.
-type Tracker struct {
-	v atomic.Value // string; "" = unknown
+// Each activation has a distinct lifetime, even when two windows share
+// a class or the user switches away and back between keyboard events.
+type activation struct {
+	class  string
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-// Set records the active application class ("" clears it).
+// Tracker shares the active window class and lifetime between DBus and the event loop.
+type Tracker struct {
+	active atomic.Pointer[activation]
+}
+
+// Set handles one KWin activation notification ("" means unknown).
 func (t *Tracker) Set(class string) {
-	t.v.Store(strings.ToLower(class))
+	ctx, cancel := context.WithCancel(context.Background())
+	old := t.active.Swap(&activation{strings.ToLower(class), ctx, cancel})
+	if old != nil {
+		old.cancel()
+	}
+}
+
+// Focus returns a context canceled on the next activation. The initial
+// unknown state also needs a lifetime, even before KWin has replied.
+func (t *Tracker) Focus() context.Context {
+	if a := t.active.Load(); a != nil {
+		return a.ctx
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if !t.active.CompareAndSwap(nil, &activation{ctx: ctx, cancel: cancel}) {
+		cancel()
+	}
+	return t.active.Load().ctx
 }
 
 // ActiveApp returns the active application class and whether it is known.
 func (t *Tracker) ActiveApp() (string, bool) {
-	s, _ := t.v.Load().(string)
-	return s, s != ""
+	a := t.active.Load()
+	if a == nil {
+		return "", false
+	}
+	return a.class, a.class != ""
 }
 
 // DefaultExcludedApps lists window classes where autocorrection is off by

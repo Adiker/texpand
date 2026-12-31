@@ -216,6 +216,10 @@ func run() error {
 		if res.Plan == nil {
 			return
 		}
+		if ac.corrector.Focus().Err() != nil || !ac.corrector.Enabled() || !ac.excluder.ShouldCorrect() {
+			ac.corrector.Invalidate()
+			return
+		}
 		dbgUnsafe("correction: -%d chars, +%q (undo=%v suffix=%d)", res.Plan.Backspaces, res.Plan.Type, res.Undo, res.Plan.SuffixRunes)
 		edit := output.Edit{
 			Backspaces:  res.Plan.Backspaces,
@@ -224,7 +228,9 @@ func run() error {
 			SuffixRunes: res.Plan.SuffixRunes,
 		}
 		if err := ac.writer.Apply(edit); err != nil {
-			fmt.Fprintf(os.Stderr, "texpand: correction output failed: %v\n", err)
+			if ac.corrector.Focus().Err() == nil {
+				fmt.Fprintf(os.Stderr, "texpand: correction output failed: %v\n", err)
+			}
 			// The corrector prepared undo state before output ran. It is
 			// no longer trustworthy after any failed edit or recovery.
 			ac.corrector.Invalidate()
