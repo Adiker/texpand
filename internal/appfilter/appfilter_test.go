@@ -59,3 +59,34 @@ func TestInvalidGlobFallsBackToLiteral(t *testing.T) {
 		t.Error("literal match of invalid glob failed")
 	}
 }
+
+func TestFocusLifetime(t *testing.T) {
+	var tracker Tracker
+	for _, class := range []string{"Editor", "Editor", "", "", "Editor"} {
+		before := tracker.Focus()
+		tracker.Set(class)
+		if before.Err() == nil || tracker.Focus().Err() != nil {
+			t.Fatalf("wrong lifetime after activation %q", class)
+		}
+	}
+}
+
+func TestConcurrentActivations(t *testing.T) {
+	var tracker Tracker
+	first := tracker.Focus()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			tracker.Set("editor")
+		}
+	}()
+	for range 1000 {
+		_ = tracker.Focus().Err()
+		tracker.ActiveApp()
+	}
+	<-done
+	if first.Err() == nil || tracker.Focus().Err() != nil {
+		t.Fatal("stale or canceled current focus")
+	}
+}

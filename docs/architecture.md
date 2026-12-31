@@ -245,6 +245,19 @@ KWin script at runtime (via `org.kde.kwin.Scripting`) that pushes
 event-driven (no polling), read-only with respect to KWin, and the script
 is unloaded on exit.
 
+Each activation cancels the previous typing session, even for the same
+class, unknown focus or a switch away and back. No window titles or IDs
+are needed. Only the event loop clears buffered input, pending edits and
+undo. It also checks the session on timer expiry and before output. If
+focus changes during output, the writer stops new key presses (including
+recovery and cursor motion), releases held keys and cancels any running
+wtype command.
+
+This protection starts when the activation reaches the daemon. A global
+virtual keyboard cannot retract events already sent or detect changes
+between fields inside one window. Without activation notifications the
+configured unknown-app policy still applies.
+
 Matching against `excluded_apps` is case-insensitive with `*` globs.
 Defaults exclude common terminals, IDEs and remote-desktop apps. If the
 active application is unknown (script failed, non-KDE compositor), the

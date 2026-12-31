@@ -12,6 +12,7 @@
 package correct
 
 import (
+	"context"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -87,6 +88,9 @@ type Options struct {
 	// returns false when the active application is excluded. It must be
 	// fast and non-blocking.
 	ShouldCorrect func() bool
+
+	// Focus, when present, supplies a lifetime for the current typing session.
+	Focus func() context.Context
 }
 
 // DefaultOptions returns the conservative defaults.
@@ -116,6 +120,7 @@ type Corrector struct {
 	opts    Options
 	enabled atomic.Bool
 	lookup  Lookup
+	focus   context.Context
 
 	buf      []rune
 	impure   bool // token contains non-letters (digits, '-', "'", ...)
@@ -187,13 +192,22 @@ func (c *Corrector) Enabled() bool { return c.enabled.Load() }
 // SetEnabled turns autocorrection on or off. Safe from any goroutine.
 func (c *Corrector) SetEnabled(v bool) { c.enabled.Store(v) }
 
+// Focus returns the lifetime captured by HandleEvent, never a new window's
+// lifetime. The writer uses it even if focus changes after a plan was made.
+func (c *Corrector) Focus() context.Context {
+	if c.focus == nil {
+		return context.Background()
+	}
+	return c.focus
+}
+
 // Reset clears all transient typing state (keyboard hotplug, external
 // text expansion, etc.). Modifier *held* state is cleared too, matching
 // the expander's behaviour on device changes.
 func (c *Corrector) Reset() {
 	c.clearWord()
 	c.suppressed = false
-	c.undo.active = false
+	c.undo = undoState{}
 	c.clearPending()
 	c.modifiers = inputstate.Modifiers{Caps: c.modifiers.Caps}
 }
@@ -203,12 +217,13 @@ func (c *Corrector) Reset() {
 func (c *Corrector) Invalidate() {
 	c.clearWord()
 	c.suppressed = true
-	c.undo.active = false
+	c.undo = undoState{}
 	c.clearPending()
 }
 
 func (c *Corrector) clearPending() {
 	c.pending = nil
+	c.pendingUndo = undoState{}
 	c.heldSep = 0
 }
 
@@ -244,11 +259,14 @@ func (c *Corrector) maybeReleasePending() Result {
 // Printable input is preserved through SuffixRunes; shortcuts, navigation,
 // and Backspace clear pending before this method can return it.
 func (c *Corrector) ReleasePending() Result {
+	if c.Focus().Err() != nil || !c.Enabled() {
+		c.Reset()
+		return Result{}
+	}
 	if c.pendingBlocked() {
 		return Result{}
 	}
 	plan := c.pending
-	c.pending = nil
 	if plan.SuffixRunes == 1 {
 		c.undo = c.pendingUndo
 	} else {
@@ -257,6 +275,7 @@ func (c *Corrector) ReleasePending() Result {
 		// suffix text exists, Backspace edits that suffix instead.
 		c.undo.active = false
 	}
+	c.clearPending()
 	return Result{Plan: plan}
 }
 
@@ -287,6 +306,12 @@ func (c *Corrector) separator(code evdev.EvCode, ch rune, hasChar bool) (sep run
 // HandleEvent processes one key event. The ordinary-typing path (letters,
 // modifiers) performs no allocation and no dictionary access.
 func (c *Corrector) HandleEvent(ev KeyEvent) Result {
+	// Only the event loop mutates typing state. A DBus callback can cancel
+	// the lifetime concurrently, including while a timer or output is running.
+	if c.opts.Focus != nil && (c.focus == nil || c.focus.Err() != nil) {
+		c.Reset()
+		c.focus = c.opts.Focus()
+	}
 	c.modifiers = ev.Modifiers
 	// Modifier state tracks presses and releases.
 	switch ev.Code {

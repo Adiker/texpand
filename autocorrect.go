@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -82,12 +83,7 @@ func newAutocorrect(settings AutocorrectSettings, vkbd output.Keyboard, capsLock
 	ac.excluder = appfilter.NewExcluder(ac.tracker, settings.ExcludedApps, settings.CorrectOnUnknownApp)
 	ac.corrector = correct.New(ac.correctorOptions(settings))
 	ac.corrector.SetEnabled(settings.Enabled)
-	ac.writer = &output.Writer{
-		Kbd:      vkbd,
-		Backends: buildBackends(settings, vkbd, capsLock),
-		Debug:    dbg,
-		CapsLock: capsLock,
-	}
+	ac.configureWriter(settings, vkbd, capsLock)
 	ac.notifyOnToggle.Store(settings.NotifyOnToggle)
 	return ac
 }
@@ -103,12 +99,35 @@ func (ac *autocorrect) correctorOptions(s AutocorrectSettings) correct.Options {
 		Undo:          s.Undo,
 		Toggle:        s.Toggle,
 		ShouldCorrect: ac.excluder.ShouldCorrect,
+		Focus:         ac.tracker.Focus,
 	}
 }
 
-func buildBackends(s AutocorrectSettings, vkbd output.Keyboard, capsLock func() bool) []output.Backend {
+// Stop the edit, including cursor motion and recovery, after focus loss.
+// Always allow KeyUp so a partially emitted chord cannot leave a modifier held.
+type focusKeyboard struct {
+	output.Keyboard
+	focus func() context.Context
+}
+
+func (k focusKeyboard) KeyDown(key int) error {
+	if err := k.focus().Err(); err != nil {
+		return err
+	}
+	return k.Keyboard.KeyDown(key)
+}
+
+func (k focusKeyboard) KeyPress(key int) error {
+	if err := k.focus().Err(); err != nil {
+		return err
+	}
+	return k.Keyboard.KeyPress(key)
+}
+
+func (ac *autocorrect) configureWriter(s AutocorrectSettings, vkbd output.Keyboard, capsLock func() bool) {
+	vkbd = focusKeyboard{vkbd, ac.corrector.Focus}
 	var backends []output.Backend
-	wt := &output.Wtype{}
+	wt := &output.Wtype{Context: ac.corrector.Focus}
 	switch s.Output {
 	case "uinput":
 		backends = []output.Backend{&output.Uinput{Kbd: vkbd, CapsLock: capsLock}}
@@ -123,7 +142,7 @@ func buildBackends(s AutocorrectSettings, vkbd output.Keyboard, capsLock func() 
 	if s.AllowClipboardFallback {
 		backends = append(backends, &output.Clipboard{Kbd: vkbd, Report: reportOutputError})
 	}
-	return backends
+	ac.writer = &output.Writer{Kbd: vkbd, Backends: backends, Debug: dbg, CapsLock: capsLock}
 }
 
 // startControl claims the DBus name and hooks up the KWin active-window
@@ -267,7 +286,7 @@ func (ac *autocorrect) applySettings(s AutocorrectSettings, vkbd output.Keyboard
 	ac.notifyOnToggle.Store(s.NotifyOnToggle)
 	ac.excluder.Configure(s.ExcludedApps, s.CorrectOnUnknownApp)
 	ac.corrector.SetOptions(ac.correctorOptions(s))
-	ac.writer.Backends = buildBackends(s, vkbd, capsLock)
+	ac.configureWriter(s, vkbd, capsLock)
 	if s.Enabled != oldEnabled {
 		ac.corrector.SetEnabled(s.Enabled)
 	}

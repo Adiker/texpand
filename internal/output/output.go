@@ -10,6 +10,7 @@
 package output
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -172,7 +173,8 @@ func (u *Uinput) Type(text string) error {
 // Wtype types text via the wtype Wayland tool. Used only during a
 // correction, never per keystroke.
 type Wtype struct {
-	broken bool
+	Context func() context.Context
+	broken  bool
 }
 
 func (w *Wtype) Name() string { return "wtype" }
@@ -197,7 +199,14 @@ func (w *Wtype) Type(text string) error {
 	if err := w.Validate(text); err != nil {
 		return err
 	}
-	out, err := exec.Command("wtype", "--", text).CombinedOutput()
+	ctx := context.Background()
+	if w.Context != nil {
+		ctx = w.Context()
+	}
+	out, err := exec.CommandContext(ctx, "wtype", "--", text).CombinedOutput()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		w.broken = true
 		return fmt.Errorf("wtype: %v: %s", err, strings.TrimSpace(string(out)))
