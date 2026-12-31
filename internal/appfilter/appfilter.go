@@ -39,14 +39,28 @@ func (t *Tracker) Set(class string) {
 	}
 }
 
-// Focus returns a context canceled on the next activation. The initial
+// InterruptTyping cancels work when the caret may have moved within the
+// active window. Never replace the class here: a concurrent KWin activation
+// is authoritative for exclusions. Focus renews the context on demand.
+func (t *Tracker) InterruptTyping() {
+	if a := t.active.Load(); a != nil {
+		a.cancel()
+	}
+}
+
+// Focus returns a context canceled on activation or interruption. The initial
 // unknown state also needs a lifetime, even before KWin has replied.
 func (t *Tracker) Focus() context.Context {
-	if a := t.active.Load(); a != nil {
-		return a.ctx
+	old := t.active.Load()
+	var class string
+	if old != nil {
+		if old.ctx.Err() == nil {
+			return old.ctx
+		}
+		class = old.class
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if !t.active.CompareAndSwap(nil, &activation{ctx: ctx, cancel: cancel}) {
+	if !t.active.CompareAndSwap(old, &activation{class: class, ctx: ctx, cancel: cancel}) {
 		cancel()
 	}
 	return t.active.Load().ctx

@@ -114,9 +114,10 @@ func run() error {
 	// not applied). Retry with backoff for up to ~30 seconds.
 	const maxRetries = 10
 	var keyboards []*evdev.InputDevice
+	var pointers []string
 	var vkbd uinput.Keyboard
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		keyboards, err = FindKeyboards()
+		keyboards, pointers, err = findInputs()
 		if err != nil {
 			if attempt == maxRetries {
 				return fmt.Errorf("find keyboards: %w", err)
@@ -163,6 +164,9 @@ func run() error {
 		return fmt.Errorf("config: %w", err)
 	}
 	ac := newAutocorrect(acSettings, vkbd, capsLock)
+	buttons := &pointerMonitors{interrupt: ac.tracker.InterruptTyping}
+	buttons.watch(pointers)
+	defer buttons.close()
 	ac.startControl()
 	defer ac.shutdown()
 	if ac.corrector.Enabled() {
@@ -291,7 +295,7 @@ func run() error {
 			}
 			resetTimer(keyboardDebounce, 500*time.Millisecond)
 		case <-keyboardDebounce.C:
-			changed, err := RefreshKeyboardMonitors(keyboardMonitors, ch, keyboardDone)
+			changed, err := RefreshKeyboardMonitors(keyboardMonitors, buttons, ch, keyboardDone)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "texpand: keyboard rescan error: %v\n", err)
 				continue
@@ -303,7 +307,7 @@ func run() error {
 				fmt.Printf("texpand: monitoring %d keyboard(s)\n", len(keyboardMonitors))
 			}
 		case <-keyboardRescan.C:
-			changed, err := RefreshKeyboardMonitors(keyboardMonitors, ch, keyboardDone)
+			changed, err := RefreshKeyboardMonitors(keyboardMonitors, buttons, ch, keyboardDone)
 			if err != nil {
 				dbg("keyboard rescan error: %v", err)
 				continue

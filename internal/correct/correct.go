@@ -107,10 +107,11 @@ func DefaultOptions() Options {
 
 // undoState remembers the last correction while it is still revertible.
 type undoState struct {
-	active   bool
-	typed    string // what the user had typed, with case
-	emitted  string // corrected word currently visible on screen
-	outRunes int    // rune length of the corrected word we emitted
+	active         bool
+	waitingRelease bool
+	typed          string // what the user had typed, with case
+	emitted        string // corrected word currently visible on screen
+	outRunes       int    // rune length of the corrected word we emitted
 }
 
 // Corrector is the autocorrection state machine. All methods except
@@ -313,6 +314,21 @@ func (c *Corrector) HandleEvent(ev KeyEvent) Result {
 		c.focus = c.opts.Focus()
 	}
 	c.modifiers = ev.Modifiers
+	if c.undo.waitingRelease {
+		if ev.Code == evdev.KEY_BACKSPACE && ev.Value == 0 {
+			u := c.undo
+			c.Invalidate()
+			if !c.Enabled() || c.modifiers.Ctrl || c.modifiers.Alt || c.modifiers.Meta || c.modifiers.Shift || c.modifiers.AltGr {
+				return Result{}
+			}
+			c.buf = append(c.buf, []rune(u.typed)...)
+			return Result{Plan: &Plan{Backspaces: u.outRunes, Type: u.typed, Restore: u.emitted}, Undo: true}
+		}
+		if ev.Value != 0 {
+			// A repeat, another key or a shortcut makes the edit unsafe.
+			c.Invalidate()
+		}
+	}
 	// Modifier state tracks presses and releases.
 	switch ev.Code {
 	case evdev.KEY_LEFTSHIFT, evdev.KEY_RIGHTSHIFT:
@@ -399,15 +415,10 @@ func (c *Corrector) HandleEvent(ev KeyEvent) Result {
 		// trying to apply an older correction around it.
 		c.clearPending()
 		if c.undo.active && ev.Value == 1 {
-			// The physical Backspace has just deleted the separator; we
-			// delete the corrected word and restore what was typed.
-			plan := &Plan{Backspaces: c.undo.outRunes, Type: c.undo.typed, Restore: c.undo.emitted}
-			c.buf = append(c.buf[:0], []rune(c.undo.typed)...)
-			c.impure = false
-			c.overflow = false
-			c.suppressed = true // do not re-correct the restored word
-			c.undo.active = false
-			return Result{Plan: plan, Undo: true}
+			// KWin can coalesce virtual Backspaces while the physical
+			// key deleting the separator is down. Wait for its release.
+			c.undo.waitingRelease = true
+			return Result{}
 		}
 		c.undo.active = false
 		if len(c.buf) > 0 {
@@ -427,7 +438,11 @@ func (c *Corrector) HandleEvent(ev KeyEvent) Result {
 	c.undo.active = false
 
 	if c.pending != nil {
-		if c.pending.SuffixRunes == 0 {
+		if ev.Code == evdev.KEY_TAB {
+			// Tab can move to a different field in the same top-level
+			// window. Never extend an older replacement across that boundary.
+			c.clearPending()
+		} else if c.pending.SuffixRunes == 0 {
 			// Enter/Tab plans delete and retype their separator, so they cannot
 			// safely survive text typed after them.
 			c.clearPending()

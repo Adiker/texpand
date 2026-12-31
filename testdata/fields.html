@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>texpand • Two fields</title>
+<style>
+ body {margin:0; background:#eee}
+ textarea {display:block; width:100vw; height:50vh; box-sizing:border-box;
+  padding: 14px; font:24px monospace; resize:none; overflow:hidden}
+ textarea:focus { outline:-webkit-focus-ring-color solid 3px; outline-offset:-4px }
+</style>
+<textarea aria-label="A" id="A" autofocus spellcheck="false"></textarea>
+<textarea aria-label="B" id="B" spellcheck="false">ZYX-KEEP</textarea>
+<script>
+const a = document.getElementById('A'), b = document.getElementById('B')
+function reset(){
+  a.value = ''
+  b.value = 'ZYX-KEEP'
+  b.setSelectionRange(8, 8)
+  a.focus()
+}
+reset()
+</script>

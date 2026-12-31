@@ -443,11 +443,32 @@ func TestPendingPlanTracksRolloverKey(t *testing.T) {
 	}
 }
 
+func (d *driver) undoTap() Result {
+	d.t.Helper()
+	if r := d.send(evdev.KEY_BACKSPACE, 1); r.Plan != nil {
+		d.t.Fatal("synthetic Backspace while physical key held")
+	}
+	return d.send(evdev.KEY_BACKSPACE, 0)
+}
+
+func TestInterruptedUndo(t *testing.T) {
+	for _, ev := range []KeyEvent{{Code: evdev.KEY_BACKSPACE, Value: 2}, {Code: evdev.KEY_A, Value: 1}, {Code: evdev.KEY_LEFTCTRL, Value: 1}} {
+		d := newDriver(t, DefaultOptions())
+		expectPlan(t, d.typeString("zolw "), 4, "żółw")
+		d.send(evdev.KEY_BACKSPACE, 1)
+		d.send(ev.Code, ev.Value)
+		d.send(evdev.KEY_BACKSPACE, 0)
+		if len(d.results) != 1 {
+			t.Fatalf("unexpected edit after %+v: %+v", ev, d.results)
+		}
+	}
+}
+
 func TestUndo(t *testing.T) {
 	d := newDriver(t, DefaultOptions())
 	expectPlan(t, d.typeString("zolw "), 4, "żółw")
 
-	r := d.send(evdev.KEY_BACKSPACE, 1)
+	r := d.undoTap()
 	if r.Plan == nil || !r.Undo {
 		t.Fatalf("backspace after correction: %+v", r)
 	}
@@ -456,7 +477,6 @@ func TestUndo(t *testing.T) {
 	if r.Plan.Backspaces != 4 || r.Plan.Type != "zolw" {
 		t.Fatalf("undo plan = %+v", r.Plan)
 	}
-	d.send(evdev.KEY_BACKSPACE, 0)
 
 	// The restored word must not be re-corrected at the next boundary.
 	expectNoPlan(t, d.typeString(" "))
@@ -467,7 +487,7 @@ func TestUndo(t *testing.T) {
 func TestUndoPreservesCase(t *testing.T) {
 	d := newDriver(t, DefaultOptions())
 	expectPlan(t, d.typeString("Zolw!"), 4, "Żółw")
-	r := d.send(evdev.KEY_BACKSPACE, 1)
+	r := d.undoTap()
 	if r.Plan == nil || r.Plan.Type != "Zolw" {
 		t.Fatalf("undo plan = %+v", r.Plan)
 	}
@@ -476,10 +496,9 @@ func TestUndoPreservesCase(t *testing.T) {
 func TestUndoThenDeleteAndRetypeAtWordStart(t *testing.T) {
 	d := newDriver(t, DefaultOptions())
 	d.typeString("zolw ")
-	if r := d.send(evdev.KEY_BACKSPACE, 1); r.Plan == nil || !r.Undo {
+	if r := d.undoTap(); r.Plan == nil || !r.Undo {
 		t.Fatalf("undo plan = %+v", r.Plan)
 	}
-	d.send(evdev.KEY_BACKSPACE, 0)
 	for i := 0; i < 4; i++ {
 		d.key(evdev.KEY_BACKSPACE)
 	}
@@ -529,7 +548,7 @@ func TestUndoOnlyImmediately(t *testing.T) {
 	d := newDriver(t, DefaultOptions())
 	expectPlan(t, d.typeString("zolw "), 4, "żółw")
 	d.typeString("a")
-	r := d.send(evdev.KEY_BACKSPACE, 1)
+	r := d.undoTap()
 	if r.Plan != nil {
 		t.Fatalf("undo after intervening key: %+v", r.Plan)
 	}
@@ -539,7 +558,7 @@ func TestSecondSeparatorCommits(t *testing.T) {
 	d := newDriver(t, DefaultOptions())
 	expectPlan(t, d.typeString("zolw "), 4, "żółw")
 	expectNoPlan(t, d.typeString(" ")) // second space: no new plan
-	r := d.send(evdev.KEY_BACKSPACE, 1)
+	r := d.undoTap()
 	if r.Plan != nil {
 		t.Fatal("undo available after second separator")
 	}
@@ -550,7 +569,7 @@ func TestUndoDisabled(t *testing.T) {
 	opts.Undo = false
 	d := newDriver(t, opts)
 	expectPlan(t, d.typeString("zolw "), 4, "żółw")
-	r := d.send(evdev.KEY_BACKSPACE, 1)
+	r := d.undoTap()
 	if r.Plan != nil {
 		t.Fatal("undo fired although disabled")
 	}

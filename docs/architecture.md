@@ -231,7 +231,10 @@ The chain tries backends in order; `output: auto` = uinput→wtype.
 Phone-style single-level undo. Immediately after an automatic correction,
 one Backspace (which itself deletes the separator, as usual) makes the
 daemon delete the corrected word and re-type exactly what the user had
-typed. The restored word is marked *suppressed* so committing it again does
+typed. The daemon waits for physical Backspace release because KWin can
+merge overlapping Backspaces from two keyboards. A repeat, intervening
+press or canceled session discards this pending undo. The restored word
+is marked *suppressed* so committing it again does
 not re-correct. Any other key commits the correction and clears the undo
 state.
 
@@ -253,10 +256,27 @@ focus changes during output, the writer stops new key presses (including
 recovery and cursor motion), releases held keys and cancels any running
 wtype command.
 
-This protection starts when the activation reaches the daemon. A global
-virtual keyboard cannot retract events already sent or detect changes
-between fields inside one window. Without activation notifications the
-configured unknown-app policy still applies.
+Within a window, Tab discards older pending edits. Keep correction on
+Tab disabled (the default) when Tab can move focus. A left, right,
+middle or touch press also cancels the session, even if the caret stays
+in place. This includes touchpad contact. The daemon uses read-only
+evdev descriptors with per-client Linux EVIOCSMASK filters for those
+buttons, without grabbing devices or recording positions. Inaccessible
+devices and devices without mask support are skipped.
+
+These safeguards start when the daemon observes the event. There is no
+DOM field identity or atomic check-and-insert. A script can change
+focus silently, events from different devices can race and already sent
+keys cannot be recalled. Exclude apps that need stronger guarantees.
+Without activation notifications the configured unknown-app policy
+still applies.
+
+For a manual check open `testdata/fields.html` in a Wayland browser.
+Type `zolw ` twice in A, then tap Backspace. Expect `żółw zolw`.
+Reload between cases. Type `zolw`, hold Space, click at the end of B
+and release Space before repeat. B should still read `ZYX-KEEP`.
+Repeat with Tab instead of the click. Finally let `zolw ` correct in A,
+click at the end of B and tap Backspace. Expect `ZYX-KEE` in B.
 
 Matching against `excluded_apps` is case-insensitive with `*` globs.
 Defaults exclude common terminals, IDEs and remote-desktop apps. If the
