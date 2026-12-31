@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	evdev "github.com/holoplot/go-evdev"
 
@@ -43,30 +44,37 @@ func isMonitorableKeyboard(name string, keyCodes []evdev.EvCode) bool {
 // carrying it are never monitored (feedback-loop prevention).
 const VirtualKeyboardName = "texpand"
 
-// FindKeyboards enumerates /dev/input/ devices and returns those that
-// have both KEY_A and KEY_ENTER capabilities (i.e., physical keyboards).
-func FindKeyboards() ([]*evdev.InputDevice, error) {
+// findInputs reuses keyboard discovery for pointer buttons. Pointer-only
+// devices never count as keyboards or participate in modifier tracking.
+func findInputs() (keyboards []*evdev.InputDevice, pointers []string, err error) {
 	paths, err := evdev.ListDevicePaths()
 	if err != nil {
-		return nil, fmt.Errorf("list input devices: %w", err)
+		return nil, nil, fmt.Errorf("list input devices: %w", err)
 	}
-
-	var kbds []*evdev.InputDevice
 	for _, p := range paths {
-		dev, err := evdev.Open(p.Path)
+		if p.Name == VirtualKeyboardName {
+			continue
+		}
+		dev, err := evdev.OpenWithFlags(p.Path, os.O_RDONLY)
 		if err != nil {
 			continue
 		}
-
-		name, _ := dev.Name()
-		if isMonitorableKeyboard(name, dev.CapableEvents(evdev.EV_KEY)) {
-			kbds = append(kbds, dev)
+		name, err := dev.Name()
+		if err != nil || name == VirtualKeyboardName {
+			dev.Close()
+			continue
+		}
+		keys := dev.CapableEvents(evdev.EV_KEY)
+		if hasPointerButtons(keys) {
+			pointers = append(pointers, p.Path)
+		}
+		if isMonitorableKeyboard(name, keys) {
+			keyboards = append(keyboards, dev)
 		} else {
 			dev.Close()
 		}
 	}
-
-	return kbds, nil
+	return keyboards, pointers, nil
 }
 
 // capsLockOn reads the Caps Lock LED from the first keyboard that reports
@@ -121,12 +129,13 @@ func startKeyboardMonitor(monitors map[string]monitoredKeyboard, dev *evdev.Inpu
 // RefreshKeyboardMonitors reconciles running keyboard monitors with the
 // currently available evdev keyboard devices. It starts monitors for new
 // keyboards and closes monitors whose device nodes have disappeared.
-func RefreshKeyboardMonitors(monitors map[string]monitoredKeyboard, ch chan<- KeyEvent, done chan<- keyboardMonitorExit) (bool, error) {
-	keyboards, err := FindKeyboards()
+func RefreshKeyboardMonitors(monitors map[string]monitoredKeyboard, buttons *pointerMonitors, ch chan<- KeyEvent, done chan<- keyboardMonitorExit) (bool, error) {
+	keyboards, pointers, err := findInputs()
 	if err != nil {
 		return false, err
 	}
 
+	buttons.watch(pointers)
 	changed := false
 	seen := make(map[string]bool, len(keyboards))
 	for _, kb := range keyboards {

@@ -90,3 +90,25 @@ func TestConcurrentActivations(t *testing.T) {
 		t.Fatal("stale or canceled current focus")
 	}
 }
+
+func TestInterruptPreservesExclusions(t *testing.T) {
+	var tracker Tracker
+	tracker.Set("browser")
+	old := tracker.Focus()
+	ex := NewExcluder(&tracker, []string{"konsole"}, true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			tracker.InterruptTyping()
+			tracker.Focus()
+		}
+	}()
+	tracker.Set("konsole")
+	<-done
+	before := tracker.Focus()
+	tracker.InterruptTyping()
+	if old.Err() == nil || before.Err() == nil || tracker.Focus().Err() != nil || ex.ShouldCorrect() {
+		t.Fatal("interruption lost the current class or kept a stale edit alive")
+	}
+}
